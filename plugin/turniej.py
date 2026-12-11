@@ -4,6 +4,10 @@ Skrypt słucha publicznego strumienia stanu ekranu (`/events?role=screen`), nicz
 Gdy turniej przechodzi w przerwę techniczną, OBS przełącza się na scenę przerwy; po przerwie wraca na
 scenę z ekranem turnieju. Przełączenie przechodzi przez zwykłe reguły przejść z panelu „Przejścia scen”
 (Zanikanie, wyciszanie mikrofonu, muzyka przerwy).
+
+Tryb „tylko przerwa” (komputer realizacji): skrypt rusza tylko scenę przerwy. Po wejściu w przerwę zapamiętuje,
+jaką scenę miał operator, przełącza na scenę przerwy, a po przerwie wraca dokładnie do zapamiętanej sceny.
+Kamer, sceny otwarcia ani ekranu turnieju wtedy nie dotyka.
 """
 import json
 import threading
@@ -28,6 +32,8 @@ main_scene = MAIN_SCENE
 break_scene = BREAK_SCENE
 intro_scene = INTRO_SCENE
 listener = None
+break_only = False  # tryb „tylko przerwa” (patrz opis na górze)
+saved_scene = None  # scena sprzed przerwy, do której wracamy w trybie „tylko przerwa”
 applied = None  # ostatnio wykonane przełączenie: 'main' albo 'break'
 warned = set()
 
@@ -78,6 +84,18 @@ def wanted_scene(state):
     if not state.get('round'):
         return 'intro'
     return 'main'
+
+
+def break_action(state, in_break):
+    """Tryb „tylko przerwa”: 'enter' przy wejściu w przerwę, 'leave' przy wyjściu z niej, inaczej None."""
+    if not isinstance(state, dict):
+        return None
+    now = state.get('view') == 'break'
+    if now and not in_break:
+        return 'enter'
+    if not now and in_break:
+        return 'leave'
+    return None
 
 
 class Listener(threading.Thread):
@@ -187,6 +205,16 @@ def switch_to(name):
     return True
 
 
+def current_scene_name():
+    source = obs.obs_frontend_get_current_scene()
+    if not source:
+        return ''
+    try:
+        return obs.obs_source_get_name(source) or ''
+    finally:
+        obs.obs_source_release(source)
+
+
 def scene_exists(name):
     source = obs.obs_get_source_by_name(name)
     if source:
@@ -205,12 +233,37 @@ def scene_for(kind):
     return main_scene
 
 
+def tick_break_only(state):
+    """Tryb „tylko przerwa”: przerwa → scena przerwy, po przerwie powrót do zapamiętanej sceny."""
+    global applied, saved_scene
+    action = break_action(state, applied == 'break')
+    if action == 'enter':
+        before = current_scene_name()
+        if switch_to(break_scene):
+            if before and before != break_scene:
+                saved_scene = before
+            applied = 'break'
+            log(obs.LOG_INFO, 'Turniej: przerwa, scena „' + break_scene + '” (wrócę do „' + (saved_scene or '?') + '”).')
+    elif action == 'leave':
+        target = saved_scene
+        if target and scene_exists(target):
+            switch_to(target)
+            log(obs.LOG_INFO, 'Turniej: koniec przerwy, wracam do sceny „' + target + '”.')
+        else:
+            warn_once('nosaved', 'Koniec przerwy, ale nie znam sceny, do której wrócić. Przełącz scenę ręcznie.')
+        applied, saved_scene = None, None
+
+
 def tick():
     global applied
     if listener is None:
         return
     state = listener.take()
     if state is None:
+        return
+    if break_only:
+        if auto_switch:
+            tick_break_only(state)
         return
     wanted = wanted_scene(state)
     if wanted is None or not auto_switch or wanted == applied:
@@ -226,6 +279,8 @@ def on_event(event):
     if event in (obs.OBS_FRONTEND_EVENT_FINISHED_LOADING, obs.OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED):
         applied = None
         warned.clear()
+        if break_only:
+            return  # tryb „tylko przerwa” nie tworzy sceny ekranu turnieju
         try:
             ensure_main_scene()
         except Exception as error:  # nie blokuj ładowania OBS błędem tworzenia sceny
@@ -259,6 +314,7 @@ def script_description():
 def script_defaults(settings):
     obs.obs_data_set_default_string(settings, 'server', DEFAULT_SERVER)
     obs.obs_data_set_default_bool(settings, 'auto_switch', True)
+    obs.obs_data_set_default_bool(settings, 'break_only', False)
     obs.obs_data_set_default_string(settings, 'main_scene', MAIN_SCENE)
     obs.obs_data_set_default_string(settings, 'break_scene', BREAK_SCENE)
     obs.obs_data_set_default_string(settings, 'intro_scene', INTRO_SCENE)
@@ -268,6 +324,7 @@ def script_properties():
     props = obs.obs_properties_create()
     obs.obs_properties_add_text(props, 'server', 'Adres serwera turnieju', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_bool(props, 'auto_switch', 'Przełączaj sceny automatycznie')
+    obs.obs_properties_add_bool(props, 'break_only', 'Tylko przerwa (komputer realizacji: nie ruszaj kamer, po przerwie wróć do poprzedniej sceny)')
     obs.obs_properties_add_text(props, 'main_scene', 'Scena z ekranem turnieju', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_text(props, 'break_scene', 'Scena przerwy', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_text(props, 'intro_scene', 'Scena otwarcia (przed startem turnieju)', obs.OBS_TEXT_DEFAULT)
@@ -277,15 +334,17 @@ def script_properties():
 
 
 def script_update(settings):
-    global server, auto_switch, main_scene, break_scene, intro_scene, applied
+    global server, auto_switch, break_only, main_scene, break_scene, intro_scene, applied, saved_scene
     new_server = obs.obs_data_get_string(settings, 'server')
     changed = normalize_server(new_server) != normalize_server(server) or listener is None
     server = new_server
     auto_switch = obs.obs_data_get_bool(settings, 'auto_switch')
+    break_only = obs.obs_data_get_bool(settings, 'break_only')
     main_scene = obs.obs_data_get_string(settings, 'main_scene') or MAIN_SCENE
     break_scene = obs.obs_data_get_string(settings, 'break_scene') or BREAK_SCENE
     intro_scene = obs.obs_data_get_string(settings, 'intro_scene') or INTRO_SCENE
     applied = None
+    saved_scene = None
     if changed:
         start_listener()
 

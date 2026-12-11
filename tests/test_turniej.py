@@ -148,5 +148,81 @@ class TimesSquareMergeTests(unittest.TestCase):
         self.assertIn('times-square-live.lua', names)
 
 
+class BreakOnlyTests(unittest.TestCase):
+    """Tryb „tylko przerwa” (komputer realizacji): przerwa przełącza scenę, po przerwie powrót do poprzedniej."""
+
+    def setUp(self):
+        self.saved = (turniej.obs, turniej.switch_to, turniej.current_scene_name, turniej.scene_exists, turniej.log,
+                      turniej.applied, turniej.saved_scene, turniej.break_scene)
+        self.switched = []
+        self.current = 'Canon'
+        self.existing = {'Canon', 'iPhone', turniej.BREAK_SCENE}
+
+        class FakeObs:
+            LOG_INFO = 1
+            LOG_WARNING = 2
+
+        turniej.obs = FakeObs()
+        turniej.break_scene = turniej.BREAK_SCENE
+        turniej.applied, turniej.saved_scene = None, None
+        turniej.log = lambda *_: None
+
+        def switch(name):
+            self.switched.append(name)
+            self.current = name
+            return True
+
+        turniej.switch_to = switch
+        turniej.current_scene_name = lambda: self.current
+        turniej.scene_exists = lambda name: name in self.existing
+
+    def tearDown(self):
+        (turniej.obs, turniej.switch_to, turniej.current_scene_name, turniej.scene_exists, turniej.log,
+         turniej.applied, turniej.saved_scene, turniej.break_scene) = self.saved
+
+    def test_break_action(self):
+        self.assertEqual(turniej.break_action({'view': 'break'}, False), 'enter')
+        self.assertIsNone(turniej.break_action({'view': 'break'}, True))
+        self.assertEqual(turniej.break_action({'view': 'round'}, True), 'leave')
+        self.assertIsNone(turniej.break_action({'view': 'round'}, False))
+        self.assertIsNone(turniej.break_action(None, True))
+
+    def test_break_then_return_to_operator_scene(self):
+        turniej.tick_break_only({'view': 'round', 'round': 1})
+        self.assertEqual(self.switched, [])  # poza przerwą skrypt niczego nie rusza
+        turniej.tick_break_only({'view': 'break', 'round': 1})
+        self.assertEqual(self.switched, [turniej.BREAK_SCENE])
+        turniej.tick_break_only({'view': 'break', 'round': 1})  # kolejne stany przerwy nic nie zmieniają
+        self.assertEqual(self.switched, [turniej.BREAK_SCENE])
+        turniej.tick_break_only({'view': 'round', 'round': 2})
+        self.assertEqual(self.switched, [turniej.BREAK_SCENE, 'Canon'])
+        self.assertIsNone(turniej.saved_scene)
+
+    def test_returns_to_the_scene_the_operator_had(self):
+        self.current = 'iPhone'
+        turniej.tick_break_only({'view': 'break'})
+        turniej.tick_break_only({'view': 'round'})
+        self.assertEqual(self.switched[-1], 'iPhone')
+
+    def test_second_break_is_handled_again(self):
+        for _ in range(2):
+            turniej.tick_break_only({'view': 'break'})
+            turniej.tick_break_only({'view': 'round'})
+        self.assertEqual(self.switched, [turniej.BREAK_SCENE, 'Canon', turniej.BREAK_SCENE, 'Canon'])
+
+    def test_deleted_scene_does_not_crash(self):
+        turniej.tick_break_only({'view': 'break'})
+        self.existing.discard('Canon')
+        turniej.tick_break_only({'view': 'round'})  # sceny już nie ma: brak przełączenia i brak błędu
+        self.assertEqual(self.switched, [turniej.BREAK_SCENE])
+
+    def test_start_in_break_without_known_scene(self):
+        self.current = ''
+        turniej.tick_break_only({'view': 'break'})
+        self.assertEqual(self.switched, [turniej.BREAK_SCENE])
+        turniej.tick_break_only({'view': 'round'})
+        self.assertEqual(self.switched, [turniej.BREAK_SCENE])
+
+
 if __name__ == '__main__':
     unittest.main()
