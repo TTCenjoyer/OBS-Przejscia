@@ -153,7 +153,7 @@ class BreakOnlyTests(unittest.TestCase):
 
     def setUp(self):
         self.saved = (turniej.obs, turniej.switch_to, turniej.current_scene_name, turniej.scene_exists, turniej.log,
-                      turniej.applied, turniej.saved_scene, turniej.break_scene)
+                      turniej.applied, turniej.saved_scene, turniej.break_scene, turniej.last_scene)
         self.switched = []
         self.current = 'Canon'
         self.existing = {'Canon', 'iPhone', turniej.BREAK_SCENE}
@@ -164,7 +164,7 @@ class BreakOnlyTests(unittest.TestCase):
 
         turniej.obs = FakeObs()
         turniej.break_scene = turniej.BREAK_SCENE
-        turniej.applied, turniej.saved_scene = None, None
+        turniej.applied, turniej.saved_scene, turniej.last_scene = None, None, ''
         turniej.log = lambda *_: None
 
         def switch(name):
@@ -178,7 +178,7 @@ class BreakOnlyTests(unittest.TestCase):
 
     def tearDown(self):
         (turniej.obs, turniej.switch_to, turniej.current_scene_name, turniej.scene_exists, turniej.log,
-         turniej.applied, turniej.saved_scene, turniej.break_scene) = self.saved
+         turniej.applied, turniej.saved_scene, turniej.break_scene, turniej.last_scene) = self.saved
 
     def test_break_action(self):
         self.assertEqual(turniej.break_action({'view': 'break'}, False), 'enter')
@@ -209,6 +209,14 @@ class BreakOnlyTests(unittest.TestCase):
             turniej.tick_break_only({'view': 'break'})
             turniej.tick_break_only({'view': 'round'})
         self.assertEqual(self.switched, [turniej.BREAK_SCENE, 'Canon', turniej.BREAK_SCENE, 'Canon'])
+
+    def test_operator_already_on_break_scene_before_game_break(self):
+        turniej.tick_break_only({'view': 'round'})  # skrypt zapamiętuje scenę operatora: Canon
+        self.current = turniej.BREAK_SCENE  # operator sam przełączył na przerwę
+        turniej.tick_break_only({'view': 'round'})
+        turniej.tick_break_only({'view': 'break'})
+        turniej.tick_break_only({'view': 'round'})
+        self.assertEqual(self.switched[-1], 'Canon')
 
     def test_deleted_scene_does_not_crash(self):
         turniej.tick_break_only({'view': 'break'})

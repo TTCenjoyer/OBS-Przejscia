@@ -34,6 +34,7 @@ intro_scene = INTRO_SCENE
 listener = None
 break_only = False  # tryb „tylko przerwa” (patrz opis na górze)
 saved_scene = None  # scena sprzed przerwy, do której wracamy w trybie „tylko przerwa”
+last_scene = ''  # ostatnia scena operatora poza sceną przerwy (też gdy operator sam wszedł wcześniej na scenę przerwy)
 applied = None  # ostatnio wykonane przełączenie: 'main' albo 'break'
 warned = set()
 
@@ -235,13 +236,16 @@ def scene_for(kind):
 
 def tick_break_only(state):
     """Tryb „tylko przerwa”: przerwa → scena przerwy, po przerwie powrót do zapamiętanej sceny."""
-    global applied, saved_scene
-    action = break_action(state, applied == 'break')
+    global applied, saved_scene, last_scene
+    in_break = applied == 'break'
+    if not in_break:
+        now = current_scene_name()
+        if now and now != break_scene:
+            last_scene = now
+    action = break_action(state, in_break)
     if action == 'enter':
-        before = current_scene_name()
         if switch_to(break_scene):
-            if before and before != break_scene:
-                saved_scene = before
+            saved_scene = last_scene or None
             applied = 'break'
             log(obs.LOG_INFO, 'Turniej: przerwa, scena „' + break_scene + '” (wrócę do „' + (saved_scene or '?') + '”).')
     elif action == 'leave':
@@ -334,7 +338,7 @@ def script_properties():
 
 
 def script_update(settings):
-    global server, auto_switch, break_only, main_scene, break_scene, intro_scene, applied, saved_scene
+    global server, auto_switch, break_only, main_scene, break_scene, intro_scene, applied, saved_scene, last_scene
     new_server = obs.obs_data_get_string(settings, 'server')
     changed = normalize_server(new_server) != normalize_server(server) or listener is None
     server = new_server
@@ -345,6 +349,7 @@ def script_update(settings):
     intro_scene = obs.obs_data_get_string(settings, 'intro_scene') or INTRO_SCENE
     applied = None
     saved_scene = None
+    last_scene = ''
     if changed:
         start_listener()
 
