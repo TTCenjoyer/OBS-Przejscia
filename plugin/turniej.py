@@ -22,6 +22,7 @@ except ImportError:  # testy poza OBS
     obs = None
 
 DEFAULT_SERVER = 'http://localhost:3000'
+USER_AGENT = 'TTC-OBS/1.0'  # domyślny „Python-urllib” jest odrzucany przez Cloudflare (403), więc sceny by się nie przełączały
 MAIN_SCENE = 'Turniej — Ekran'
 MAIN_SOURCE = 'Turniej | Ekran'
 BREAK_SCENE = 'Przerwa — Beyond the Sea'
@@ -159,7 +160,7 @@ class Listener(threading.Thread):
         delay = 1
         while not self.stop_event.is_set():
             try:
-                request = urllib.request.Request(self.base + '/events?role=screen', headers={'Accept': 'text/event-stream'})
+                request = urllib.request.Request(self.base + '/events?role=screen', headers={'Accept': 'text/event-stream', 'User-Agent': USER_AGENT})
                 with urllib.request.urlopen(request, timeout=30) as response:
                     self.connected, self.error, delay = True, '', 1
                     for event in iter_events(response):
@@ -391,7 +392,8 @@ def tick():
     if state is None:
         return
     if break_only:
-        if fresh is not None and auto_switch:
+        # co takt, nie tylko po nowym stanie: po starcie OBS wczytanie kolekcji nadpisuje scenę i przerwę trzeba włączyć ponownie
+        if auto_switch:
             tick_break_only(state)
         return
     wanted = wanted_scene(state)
