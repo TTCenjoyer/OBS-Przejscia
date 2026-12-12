@@ -31,6 +31,21 @@ class TournamentLogicTests(unittest.TestCase):
         self.assertEqual(turniej.wanted_scene({'round': 1, 'view': 'round', 'boardCue': 'times'}), 'main')
         self.assertEqual(turniej.wanted_scene({'round': 1, 'view': 'break', 'boardCue': 'black'}), 'break')
 
+    def test_wanted_scene_credits(self):
+        state = {'round': 4, 'view': 'round', 'r4': {'credits': [{'role': 'a', 'name': 'b'}]}}
+        self.assertEqual(turniej.wanted_scene(state), 'credits')
+        self.assertEqual(turniej.wanted_scene(dict(state, view='break')), 'break')
+        self.assertEqual(turniej.wanted_scene(dict(state, view='scores')), 'main')
+        self.assertEqual(turniej.wanted_scene({'round': 4, 'view': 'round', 'r4': {'credits': None}}), 'main')
+
+    def test_missing_credits_file_keeps_game_screen(self):
+        old = turniej.scene_exists, turniej.warn_once, turniej.credits_file
+        turniej.scene_exists, turniej.warn_once, turniej.credits_file = (lambda name: False), (lambda key, text: None), 'brak-pliku.mp4'
+        try:
+            self.assertEqual(turniej.scene_for('credits'), turniej.main_scene)
+        finally:
+            turniej.scene_exists, turniej.warn_once, turniej.credits_file = old
+
     def test_times_square_plays_once_then_black_until_the_game_starts(self):
         mem = {'started': None, 'done': False, 'cue_at': 0}
         black = {'round': 0, 'boardCue': 'black', 'boardCueAt': 5}

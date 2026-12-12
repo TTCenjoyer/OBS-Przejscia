@@ -10,6 +10,7 @@ jaką scenę miał operator, przełącza na scenę przerwy, a po przerwie wraca 
 Kamer, sceny otwarcia ani ekranu turnieju wtedy nie dotyka.
 """
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -27,6 +28,9 @@ BREAK_SCENE = 'Przerwa — Beyond the Sea'
 INTRO_SCENE = '02 | Times Square LIVE'
 BLACK_SCENE = 'Czerń'
 TS_MEDIA = 'Times Square - tlo 30 s + tracking'  # źródło filmu w scenie Times Square (z repozytorium Times-Square-OBS)
+CREDITS_SCENE = 'Napisy końcowe — sala'
+CREDITS_SOURCE = 'Turniej | Napisy na salę'
+CREDITS_FILE = 'C:\\TTC\\Napisy-koncowe\\Napisy-koncowe-FINAL-z-obsada-i-sponsorami.mp4'  # film na tablicę i głośniki sali
 TS_FALLBACK_S = 30.0  # czas jednego przejścia filmu, gdy OBS nie poda długości
 POLL_MS = 250
 
@@ -36,6 +40,7 @@ main_scene = MAIN_SCENE
 break_scene = BREAK_SCENE
 intro_scene = INTRO_SCENE
 black_scene = BLACK_SCENE
+credits_file = CREDITS_FILE
 listener = None
 last_state = None  # ostatni stan z serwera (czasomierz Times Square liczy się też bez nowych zdarzeń)
 times_mem = {'started': None, 'done': False, 'cue_at': 0}
@@ -83,7 +88,7 @@ def iter_events(lines):
 
 def wanted_scene(state):
     """'break' w przerwie technicznej; przed startem turnieju (jeszcze bez rundy) 'black' (czerń) albo 'intro' (Times Square) na sygnał
-    z panelu (`boardCue`); inaczej 'main'. Serwer bez pola `boardCue` (starsza wersja) zachowuje dawne zachowanie: 'intro'.
+    z panelu (`boardCue`); 'credits' po wciśnięciu „Napisy końcowe” w finale; inaczej 'main'. Serwer bez pola `boardCue` (starsza wersja) zachowuje dawne zachowanie: 'intro'.
 
     None, gdy stan jest nieczytelny."""
     if not isinstance(state, dict):
@@ -93,6 +98,8 @@ def wanted_scene(state):
     if not state.get('round'):
         cue = state.get('boardCue')
         return 'intro' if cue in (None, 'times') else 'black'
+    if state.get('round') == 4 and state.get('view') == 'round' and (state.get('r4') or {}).get('credits'):
+        return 'credits'
     return 'main'
 
 
@@ -291,7 +298,48 @@ def ensure_black_scene():
     return True
 
 
+def ensure_credits_scene():
+    """Scena z filmem napisów końcowych na salę (tablica i głośniki). False, gdy brak pliku filmu."""
+    if not os.path.isfile(credits_file):
+        return False
+    existing = obs.obs_get_source_by_name(CREDITS_SCENE)
+    scene = obs.obs_scene_from_source(existing) if existing else obs.obs_scene_create(CREDITS_SCENE)
+    if not scene:
+        if existing:
+            obs.obs_source_release(existing)
+        return False
+    settings = obs.obs_data_create()
+    obs.obs_data_set_bool(settings, 'is_local_file', True)
+    obs.obs_data_set_string(settings, 'local_file', credits_file)
+    obs.obs_data_set_bool(settings, 'looping', False)
+    obs.obs_data_set_bool(settings, 'restart_on_activate', True)   # od początku przy każdym wejściu na scenę
+    obs.obs_data_set_bool(settings, 'close_when_inactive', True)
+    obs.obs_data_set_bool(settings, 'clear_on_media_end', False)   # na końcu zostaje plansza „Dziękujemy”
+    source = obs.obs_get_source_by_name(CREDITS_SOURCE)
+    if source:
+        obs.obs_source_update(source, settings)
+    else:
+        source = obs.obs_source_create('ffmpeg_source', CREDITS_SOURCE, settings, None)
+        if source and not obs.obs_scene_find_source(scene, CREDITS_SOURCE):
+            obs.obs_scene_add(scene, source)
+    if source:
+        # dźwięk filmu ma iść na urządzenie monitorowania, czyli głośniki sali
+        obs.obs_source_set_monitoring_type(source, obs.OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT)
+        obs.obs_source_release(source)
+    obs.obs_data_release(settings)
+    if existing:
+        obs.obs_source_release(existing)
+    else:
+        obs.obs_scene_release(scene)
+    return True
+
+
 def scene_for(kind):
+    if kind == 'credits':
+        if scene_exists(CREDITS_SCENE) or ensure_credits_scene():
+            return CREDITS_SCENE
+        warn_once('credits:' + credits_file, 'Nie ma pliku z napisami „' + credits_file + '”, pokazuję ekran turnieju.')
+        return main_scene
     if kind == 'break':
         return break_scene
     if kind == 'black':
@@ -366,6 +414,7 @@ def on_event(event):
         try:
             ensure_black_scene()
             ensure_main_scene()
+            ensure_credits_scene()
         except Exception as error:  # nie blokuj ładowania OBS błędem tworzenia sceny
             log(obs.LOG_WARNING, 'Nie udało się utworzyć sceny ekranu turnieju: ' + str(error))
 
@@ -402,6 +451,7 @@ def script_defaults(settings):
     obs.obs_data_set_default_string(settings, 'break_scene', BREAK_SCENE)
     obs.obs_data_set_default_string(settings, 'intro_scene', INTRO_SCENE)
     obs.obs_data_set_default_string(settings, 'black_scene', BLACK_SCENE)
+    obs.obs_data_set_default_string(settings, 'credits_file', CREDITS_FILE)
 
 
 def script_properties():
@@ -413,13 +463,14 @@ def script_properties():
     obs.obs_properties_add_text(props, 'break_scene', 'Scena przerwy', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_text(props, 'intro_scene', 'Scena otwarcia (Times Square, na sygnał z panelu)', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_text(props, 'black_scene', 'Scena czerni (przed startem turnieju)', obs.OBS_TEXT_DEFAULT)
+    obs.obs_properties_add_text(props, 'credits_file', 'Film z napisami końcowymi na salę (ścieżka)', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_button(props, 'create', 'Utwórz / napraw scenę ekranu turnieju',
-                                  lambda *_: (ensure_main_scene(), True)[1])
+                                  lambda *_: (ensure_main_scene(), ensure_credits_scene(), True)[2])
     return props
 
 
 def script_update(settings):
-    global server, auto_switch, break_only, main_scene, break_scene, intro_scene, black_scene, applied, saved_scene, last_scene
+    global server, auto_switch, break_only, main_scene, break_scene, intro_scene, black_scene, credits_file, applied, saved_scene, last_scene
     new_server = obs.obs_data_get_string(settings, 'server')
     changed = normalize_server(new_server) != normalize_server(server) or listener is None
     server = new_server
@@ -429,6 +480,7 @@ def script_update(settings):
     break_scene = obs.obs_data_get_string(settings, 'break_scene') or BREAK_SCENE
     intro_scene = obs.obs_data_get_string(settings, 'intro_scene') or INTRO_SCENE
     black_scene = obs.obs_data_get_string(settings, 'black_scene') or BLACK_SCENE
+    credits_file = obs.obs_data_get_string(settings, 'credits_file') or CREDITS_FILE
     applied = None
     saved_scene = None
     last_scene = ''
