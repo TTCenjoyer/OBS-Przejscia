@@ -11,6 +11,7 @@ Kamer, sceny otwarcia ani ekranu turnieju wtedy nie dotyka.
 """
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -24,6 +25,9 @@ MAIN_SCENE = 'Turniej — Ekran'
 MAIN_SOURCE = 'Turniej | Ekran'
 BREAK_SCENE = 'Przerwa — Beyond the Sea'
 INTRO_SCENE = '02 | Times Square LIVE'
+BLACK_SCENE = 'Czerń'
+TS_MEDIA = 'Times Square - tlo 30 s + tracking'  # źródło filmu w scenie Times Square (z repozytorium Times-Square-OBS)
+TS_FALLBACK_S = 30.0  # czas jednego przejścia filmu, gdy OBS nie poda długości
 POLL_MS = 250
 
 server = DEFAULT_SERVER
@@ -31,7 +35,10 @@ auto_switch = True
 main_scene = MAIN_SCENE
 break_scene = BREAK_SCENE
 intro_scene = INTRO_SCENE
+black_scene = BLACK_SCENE
 listener = None
+last_state = None  # ostatni stan z serwera (czasomierz Times Square liczy się też bez nowych zdarzeń)
+times_mem = {'started': None, 'done': False, 'cue_at': 0}
 break_only = False  # tryb „tylko przerwa” (patrz opis na górze)
 saved_scene = None  # scena sprzed przerwy, do której wracamy w trybie „tylko przerwa”
 last_scene = ''  # ostatnia scena operatora poza sceną przerwy (też gdy operator sam wszedł wcześniej na scenę przerwy)
@@ -75,7 +82,8 @@ def iter_events(lines):
 
 
 def wanted_scene(state):
-    """'break' w przerwie technicznej, 'intro' przed startem turnieju (jeszcze bez rundy), inaczej 'main'.
+    """'break' w przerwie technicznej; przed startem turnieju (jeszcze bez rundy) 'black' (czerń) albo 'intro' (Times Square) na sygnał
+    z panelu (`boardCue`); inaczej 'main'. Serwer bez pola `boardCue` (starsza wersja) zachowuje dawne zachowanie: 'intro'.
 
     None, gdy stan jest nieczytelny."""
     if not isinstance(state, dict):
@@ -83,8 +91,32 @@ def wanted_scene(state):
     if state.get('view') == 'break':
         return 'break'
     if not state.get('round'):
-        return 'intro'
+        cue = state.get('boardCue')
+        return 'intro' if cue in (None, 'times') else 'black'
     return 'main'
+
+
+def times_step(state, mem, now, duration):
+    """Times Square leci jeden raz do końca, potem tablica wraca do czerni (aż do startu gry).
+
+    state: stan z serwera przed startem z `boardCue` = 'times'; mem: pamięć {'started','done','cue_at'}; now: zegar (s);
+    duration: długość jednego przejścia filmu (s). Zwraca 'intro' (Times Square) albo 'black' (czerń).
+    Ponowne wciśnięcie „Times Square” w panelu (nowe `boardCueAt`) puszcza film od nowa."""
+    cue = state.get('boardCue')
+    cue_at = state.get('boardCueAt') or 0
+    if cue != 'times':
+        mem.update(started=None, done=False, cue_at=cue_at)
+        return 'black' if cue == 'black' else 'intro'  # brak pola `boardCue` (starszy serwer): dawne zachowanie, bez czasomierza
+    if cue_at != mem.get('cue_at'):
+        mem.update(started=None, done=False, cue_at=cue_at)
+    if mem.get('done'):
+        return 'black'
+    if mem.get('started') is None:
+        mem['started'] = now
+    if now - mem['started'] >= max(1.0, duration - 0.5):  # lekko przed końcem, żeby nie mignęło zapętlenie
+        mem['done'] = True
+        return 'black'
+    return 'intro'
 
 
 def break_action(state, in_break):
@@ -216,6 +248,18 @@ def current_scene_name():
         obs.obs_source_release(source)
 
 
+def times_duration():
+    """Długość jednego przejścia filmu Times Square (s) z OBS albo wartość domyślna."""
+    source = obs.obs_get_source_by_name(TS_MEDIA)
+    if not source:
+        return TS_FALLBACK_S
+    try:
+        ms = obs.obs_source_media_get_duration(source)
+    finally:
+        obs.obs_source_release(source)
+    return ms / 1000.0 if ms and ms > 0 else TS_FALLBACK_S
+
+
 def scene_exists(name):
     source = obs.obs_get_source_by_name(name)
     if source:
@@ -223,9 +267,38 @@ def scene_exists(name):
     return source is not None
 
 
+def ensure_black_scene():
+    """Tworzy scenę czerni (czarny prostokąt na całą planszę), jeśli jej nie ma."""
+    if scene_exists(black_scene):
+        return True
+    scene = obs.obs_scene_create(black_scene)
+    if not scene:
+        return False
+    video = obs.obs_video_info()
+    width, height = (1920, 1080)
+    if obs.obs_get_video_info(video):
+        width, height = video.base_width, video.base_height
+    settings = obs.obs_data_create()
+    obs.obs_data_set_int(settings, 'color', 0xFF000000)  # ABGR: nieprzezroczysta czerń
+    obs.obs_data_set_int(settings, 'width', width)
+    obs.obs_data_set_int(settings, 'height', height)
+    source = obs.obs_source_create('color_source_v3', 'Czerń | tło', settings, None)
+    if source:
+        obs.obs_scene_add(scene, source)
+        obs.obs_source_release(source)
+    obs.obs_data_release(settings)
+    obs.obs_scene_release(scene)
+    return True
+
+
 def scene_for(kind):
     if kind == 'break':
         return break_scene
+    if kind == 'black':
+        if scene_exists(black_scene):
+            return black_scene
+        warn_once('black:' + black_scene, 'Nie ma sceny czerni „' + black_scene + '”, pokazuję ekran turnieju.')
+        return main_scene
     if kind == 'intro':
         # otwarcie (np. Times Square) tylko jeśli taka scena istnieje; bez niej od razu ekran turnieju
         if scene_exists(intro_scene):
@@ -259,17 +332,22 @@ def tick_break_only(state):
 
 
 def tick():
-    global applied
+    global applied, last_state
     if listener is None:
         return
-    state = listener.take()
+    fresh = listener.take()
+    if fresh is not None:
+        last_state = fresh
+    state = last_state
     if state is None:
         return
     if break_only:
-        if auto_switch:
+        if fresh is not None and auto_switch:
             tick_break_only(state)
         return
     wanted = wanted_scene(state)
+    if wanted == 'intro' and isinstance(state, dict) and state.get('boardCue') == 'times':
+        wanted = times_step(state, times_mem, time.monotonic(), times_duration())
     if wanted is None or not auto_switch or wanted == applied:
         return
     name = scene_for(wanted)
@@ -286,6 +364,7 @@ def on_event(event):
         if break_only:
             return  # tryb „tylko przerwa” nie tworzy sceny ekranu turnieju
         try:
+            ensure_black_scene()
             ensure_main_scene()
         except Exception as error:  # nie blokuj ładowania OBS błędem tworzenia sceny
             log(obs.LOG_WARNING, 'Nie udało się utworzyć sceny ekranu turnieju: ' + str(error))
@@ -322,6 +401,7 @@ def script_defaults(settings):
     obs.obs_data_set_default_string(settings, 'main_scene', MAIN_SCENE)
     obs.obs_data_set_default_string(settings, 'break_scene', BREAK_SCENE)
     obs.obs_data_set_default_string(settings, 'intro_scene', INTRO_SCENE)
+    obs.obs_data_set_default_string(settings, 'black_scene', BLACK_SCENE)
 
 
 def script_properties():
@@ -331,14 +411,15 @@ def script_properties():
     obs.obs_properties_add_bool(props, 'break_only', 'Tylko przerwa (komputer realizacji: nie ruszaj kamer, po przerwie wróć do poprzedniej sceny)')
     obs.obs_properties_add_text(props, 'main_scene', 'Scena z ekranem turnieju', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_text(props, 'break_scene', 'Scena przerwy', obs.OBS_TEXT_DEFAULT)
-    obs.obs_properties_add_text(props, 'intro_scene', 'Scena otwarcia (przed startem turnieju)', obs.OBS_TEXT_DEFAULT)
+    obs.obs_properties_add_text(props, 'intro_scene', 'Scena otwarcia (Times Square, na sygnał z panelu)', obs.OBS_TEXT_DEFAULT)
+    obs.obs_properties_add_text(props, 'black_scene', 'Scena czerni (przed startem turnieju)', obs.OBS_TEXT_DEFAULT)
     obs.obs_properties_add_button(props, 'create', 'Utwórz / napraw scenę ekranu turnieju',
                                   lambda *_: (ensure_main_scene(), True)[1])
     return props
 
 
 def script_update(settings):
-    global server, auto_switch, break_only, main_scene, break_scene, intro_scene, applied, saved_scene, last_scene
+    global server, auto_switch, break_only, main_scene, break_scene, intro_scene, black_scene, applied, saved_scene, last_scene
     new_server = obs.obs_data_get_string(settings, 'server')
     changed = normalize_server(new_server) != normalize_server(server) or listener is None
     server = new_server
@@ -347,9 +428,11 @@ def script_update(settings):
     main_scene = obs.obs_data_get_string(settings, 'main_scene') or MAIN_SCENE
     break_scene = obs.obs_data_get_string(settings, 'break_scene') or BREAK_SCENE
     intro_scene = obs.obs_data_get_string(settings, 'intro_scene') or INTRO_SCENE
+    black_scene = obs.obs_data_get_string(settings, 'black_scene') or BLACK_SCENE
     applied = None
     saved_scene = None
     last_scene = ''
+    times_mem.update(started=None, done=False, cue_at=0)
     if changed:
         start_listener()
 

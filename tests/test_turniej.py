@@ -22,6 +22,30 @@ class TournamentLogicTests(unittest.TestCase):
         self.assertEqual(turniej.normalize_server(None), '')
         self.assertEqual(turniej.normalize_server('ftp://serwer'), '')
 
+    def test_wanted_scene_board_cue(self):
+        # przed startem: czerń albo Times Square na sygnał z panelu; po starcie gra, przerwa ma pierwszeństwo
+        self.assertEqual(turniej.wanted_scene({'round': 0, 'view': 'lobby', 'boardCue': 'black'}), 'black')
+        self.assertEqual(turniej.wanted_scene({'round': 0, 'view': 'lobby', 'boardCue': 'times'}), 'intro')
+        self.assertEqual(turniej.wanted_scene({'round': 0, 'view': 'lobby'}), 'intro')  # starszy serwer bez pola
+        self.assertEqual(turniej.wanted_scene({'round': 1, 'view': 'round', 'boardCue': 'black'}), 'main')
+        self.assertEqual(turniej.wanted_scene({'round': 1, 'view': 'round', 'boardCue': 'times'}), 'main')
+        self.assertEqual(turniej.wanted_scene({'round': 1, 'view': 'break', 'boardCue': 'black'}), 'break')
+
+    def test_times_square_plays_once_then_black_until_the_game_starts(self):
+        mem = {'started': None, 'done': False, 'cue_at': 0}
+        black = {'round': 0, 'boardCue': 'black', 'boardCueAt': 5}
+        times = {'round': 0, 'boardCue': 'times', 'boardCueAt': 10}
+        self.assertEqual(turniej.times_step(black, mem, 0, 30), 'black')
+        self.assertEqual(turniej.times_step(times, mem, 100, 30), 'intro')   # sygnał: film rusza
+        self.assertEqual(turniej.times_step(times, mem, 120, 30), 'intro')   # leci
+        self.assertEqual(turniej.times_step(times, mem, 129.6, 30), 'black')  # po jednym przejściu wraca czerń
+        self.assertEqual(turniej.times_step(times, mem, 200, 30), 'black')   # zostaje czerń (cue nadal „times”)
+        again = dict(times, boardCueAt=11)                                    # ponowne wciśnięcie puszcza od nowa
+        self.assertEqual(turniej.times_step(again, mem, 300, 30), 'intro')
+        self.assertEqual(turniej.times_step(again, mem, 330, 30), 'black')
+        self.assertEqual(turniej.times_step(black, mem, 400, 30), 'black')   # „Czerń” z panelu przerywa i zeruje
+        self.assertEqual(turniej.times_step({'round': 0}, mem, 500, 30), 'intro')  # starszy serwer: dawne zachowanie bez czasomierza
+
     def test_screen_url_marks_obs_mode(self):
         self.assertEqual(turniej.screen_url('192.168.1.10:3000/'), 'http://192.168.1.10:3000/screen?obs=1')
 
