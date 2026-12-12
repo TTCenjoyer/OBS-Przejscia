@@ -32,6 +32,7 @@ TS_MEDIA = 'Times Square - tlo 30 s + tracking'  # źródło filmu w scenie Time
 CREDITS_SCENE = 'Napisy końcowe — sala'
 CREDITS_SOURCE = 'Turniej | Napisy na salę'
 CREDITS_FILE = 'C:\\TTC\\Napisy-koncowe\\Napisy-koncowe-FINAL-z-obsada-i-sponsorami.mp4'  # film na tablicę i głośniki sali
+PORTRAIT_SCENE = 'Ochrymiuk'  # pionowa scena na telewizor: film Times Square pokazuje się tam na czas odtwarzania
 TS_FALLBACK_S = 30.0  # czas jednego przejścia filmu, gdy OBS nie poda długości
 POLL_MS = 250
 
@@ -357,6 +358,17 @@ def scene_for(kind):
     return main_scene
 
 
+def show_on_portrait(visible):
+    """Film Times Square na pionowym telewizorze: włącza/wyłącza go w scenie pionowej (jeśli tam jest)."""
+    scene_source = obs.obs_get_source_by_name(PORTRAIT_SCENE)
+    if not scene_source:
+        return
+    item = obs.obs_scene_find_source(obs.obs_scene_from_source(scene_source), TS_MEDIA)
+    if item and obs.obs_sceneitem_visible(item) != visible:
+        obs.obs_sceneitem_set_visible(item, visible)
+    obs.obs_source_release(scene_source)
+
+
 def tick_break_only(state):
     """Tryb „tylko przerwa”: przerwa → scena przerwy, po przerwie powrót do zapamiętanej sceny."""
     global applied, saved_scene, last_scene
@@ -399,6 +411,8 @@ def tick():
     wanted = wanted_scene(state)
     if wanted == 'intro' and isinstance(state, dict) and state.get('boardCue') == 'times':
         wanted = times_step(state, times_mem, time.monotonic(), times_duration())
+    if auto_switch:
+        show_on_portrait(wanted == 'intro' and isinstance(state, dict) and state.get('boardCue') == 'times')
     if wanted is None or not auto_switch or wanted == applied:
         return
     name = scene_for(wanted)
