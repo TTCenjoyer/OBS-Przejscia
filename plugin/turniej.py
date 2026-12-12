@@ -336,7 +336,8 @@ def ensure_credits_scene():
 
 def scene_for(kind):
     if kind == 'credits':
-        if scene_exists(CREDITS_SCENE) or ensure_credits_scene():
+        # scenę tworzy tylko zdarzenie po załadowaniu (wątek interfejsu); tworzenie z timera zawieszałoby obraz
+        if scene_exists(CREDITS_SCENE):
             return CREDITS_SCENE
         warn_once('credits:' + credits_file, 'Nie ma pliku z napisami „' + credits_file + '”, pokazuję ekran turnieju.')
         return main_scene

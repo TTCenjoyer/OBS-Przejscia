@@ -142,7 +142,8 @@ end
 
 function przerwa_tick()
     if not frontend_ready then return end
-    if not ready then ready = ensure_scene() end
+    -- UWAGA: ten tick działa w wątku rysującym; tworzenie sceny i źródeł stąd zawieszało obraz w OBS.
+    -- Scenę buduje zdarzenie interfejsu (przerwa_event) albo przycisk „Utwórz / napraw scenę”.
     if not ready then return end
     local on_break = on_program_scene()
     if on_break and not was_on_break then stop_audio() end
@@ -192,6 +193,8 @@ end
 function przerwa_event(event)
     if event == obs.OBS_FRONTEND_EVENT_FINISHED_LOADING or event == obs.OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED then
         frontend_ready = true
+        stop_audio()
+        ready = ensure_scene()
     elseif event == obs.OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP then
         frontend_ready = false
         was_on_break = false
@@ -234,7 +237,8 @@ function script_update(settings)
     intro_path = obs.obs_data_get_string(settings, "intro")
     loop_path = obs.obs_data_get_string(settings, "loop")
     tournament_url = obs.obs_data_get_string(settings, "tournament_url")
-    ready = false
+    -- zmiana ustawień przychodzi z wątku interfejsu, więc scenę można od razu przebudować
+    ready = frontend_ready and ensure_scene() or false
 end
 
 function script_load(settings)
